@@ -3,12 +3,25 @@
 </p>
 
 <p align="center">
-    <a href="https://github.com/madkmedia/Bevel95/releases">Download</a> | 
+    <a href="https://github.com/yuelangxu/Bevel95/releases">Download Chinese Support Edition</a> |
+    <a href="https://github.com/madkmedia/Bevel95/releases">Upstream releases</a> |
     <a href="https://madkmedia.github.io/Bevel95/">Website</a> | 
     <a href="https://patreon.com/madkmedia">Patreon</a>
 </p>
 
 <h1 align="center">Bevel95</h1>
+
+## 中文显示支持 · Chinese text support
+
+这是基于 Bevel95 0.1.14 的公开分支。它移植了上游的字体回退和后续修复，让 Windows 95、98、2000、XP 和 7 风格能显示程序名、窗口标题、文件和文件夹名，以及提示文字中的常用简体和繁体中文。中文字符由本机 Windows 字体提供。内置复古记事本的正文仍使用其固定字体。
+
+- 从[发布页面](https://github.com/yuelangxu/Bevel95/releases)下载便携 ZIP，完整解压后双击 `bevel95.exe`。首次启动可以选主题。
+- 切换主题时，右键任务栏空白处，打开 **Bevel95 → Theme**，选择 **Windows XP**、**Windows 7** 或其他风格。下次启动时会加载上次保存的主题。
+- 按 **Ctrl+Win+T** 可在原生任务栏和 Bevel95 之间切换。要退出，可以选择 **Bevel95 → Exit**，或运行 `restore-taskbar.exe`。
+
+This community fork backports the upstream font fallback and its follow-up to Bevel95 0.1.14. It displays common Simplified and Traditional Chinese characters in names and labels across all five themes in this release. The interface language is English. To switch themes, right-click an empty area of the taskbar and choose **Bevel95 → Theme**. [Upstream release](https://github.com/madkmedia/Bevel95/releases/tag/v0.1.14) · [Windows 7 Chinese preview](https://github.com/yuelangxu/Bevel95/releases/download/v0.1.14-zh.1/Bevel95-Windows7-Chinese.png)
+
+Chinese rendering work by the original Bevel95 maintainers and contributors. [Font fallback](https://github.com/madkmedia/Bevel95/commit/11d92e190fa05269b69d44706846ea228d3ad0c4) · [Follow-up](https://github.com/madkmedia/Bevel95/commit/2eb0d3b68b7deeb2aa04ae6d37a892f0d3143b87)
 
 <p align="center">
     Transform Windows 10/11 into pixel-perfect classic Windows (<b>95</b> / <b>98</b> / <b>2000</b> / <b>XP</b> / <b>7</b>) <b>without modifying a single system file!</b> Gone are the days where you had to spend hours nervously tweaking your system.
