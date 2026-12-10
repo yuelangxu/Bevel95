@@ -230,6 +230,32 @@ fn programs_menu(theme: &Theme, era: Era) -> Framebuffer {
     fb
 }
 
+fn seven_previews() {
+    use bevel_core::seven::{Dpi, popup};
+    use bevel_core::seven_start;
+
+    let dpi = Dpi::P100;
+    let font = dpi.letters(false);
+    for ch in ZH_FOLDER.chars().chain(ZHT_FOLDER.chars()) {
+        let glyph = font.glyph(ch);
+        assert_eq!(glyph.ch, ch, "Windows 7 text fell back to a different character");
+        assert!(glyph.ink.iter().any(|&pixel| pixel), "Windows 7 text drew {ch} without ink");
+    }
+
+    let programs = [ZH_FOLDER, ZHT_FOLDER].map(|name| (name.to_owned(), Some(square(32, 0x00C000))));
+    let menu = seven_start::menu("中文测试", &programs, 600, dpi);
+    let layout = seven_start::layout(&menu);
+    let mut menu_fb = Framebuffer::new(layout.width, layout.height, 0);
+    let fonts = Fonts { regular: font, bold: font };
+    seven_start::paint(&mut menu_fb, &fonts, &menu, &layout);
+    write("start-menu-7", &menu_fb);
+
+    let (width, height) = popup::tooltip_size(dpi, ZH_TASK);
+    let mut tooltip_fb = Framebuffer::new(width, height, 0);
+    popup::tooltip_paint(&mut tooltip_fb, dpi, ZH_TASK, 0xFF_FFFFFF);
+    write("tooltip-7", &tooltip_fb);
+}
+
 /// A minimal PNG (stored, not compressed): no crate needed.
 fn png(fb: &Framebuffer) -> Vec<u8> {
     fn crc(data: &[u8]) -> u32 {
@@ -299,8 +325,7 @@ fn write_cjk_previews() {
     write("bar-2000", &bar(&WIN2000, 640));
     write("bar-xp", &bar(&WINXP, 800));
     write("bar-95-16-colors", &bar(w95_16, 640));
-    // Vista's bar: its titles in the stored Segoe UI with ClearType, the fetched ones too.
-    write("bar-vista", &bar(&bevel_core::theme::WINVISTA, 800));
+    seven_previews();
     write("desktop-95", &desktop(&WIN95, Era::Win95, 0x008080));
     write("desktop-2000", &desktop(&WIN2000, Era::Win2000, 0x3A6EA5));
     write("desktop-95-16-colors", &desktop(w95_16, Era::Win95, 0x008080));
