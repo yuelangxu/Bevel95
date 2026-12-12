@@ -420,18 +420,23 @@ pub fn favorites() -> Folder {
 /// only the ones whose file is not known to be gone (`known_gone`; the owner's choice: Windows
 /// 95 to 2000 listed those too, but Windows 11 keeps them for every file ever opened).
 pub fn recent_documents(era: Era) -> Vec<Item> {
+    let Some(dir) = known_folder(&FOLDERID_Recent) else { return Vec::new() };
+    let history = crate::recent_documents_history::read();
+    recent_documents_in(&dir, era, &history)
+}
+
+fn recent_documents_in(dir: &Path, era: Era, history: &crate::recent_documents_history::History) -> Vec<Item> {
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     let windows_drive = windows_drive();
-    let mut found: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
-    if let Some(dir) = known_folder(&FOLDERID_Recent)
-        && let Ok(entries) = fs::read_dir(dir)
-    {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() || meta.file_attributes() & HIDDEN_OR_SYSTEM != 0 || !has_extension(&path, &["lnk"]) {
-                continue;
-            }
-            let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+    let mut found: Vec<(u64, u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || meta.file_attributes() & HIDDEN_OR_SYSTEM != 0 || !has_extension(&path, &["lnk"]) {
+            continue;
+        }
+        let modified = meta.last_write_time();
+        if history.after_clear(modified) {
             found.push((modified, meta.creation_time(), path));
         }
     }
@@ -441,7 +446,10 @@ pub fn recent_documents(era: Era) -> Vec<Item> {
         .filter(|(_, _, path)| {
             fs::read(path).is_ok_and(|bytes| links_to_a_file(&bytes) && !known_gone(&bytes, windows_drive))
         })
+        // Removing one of the newest documents leaves its place empty. Older records
+        // below the display limit should not immediately replace that row.
         .take(RECENT_COUNT)
+        .filter(|(modified, _, path)| history.shows(path, *modified))
         .map(|(_, created, path)| {
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             (Item { name: display_name(&stem), target: path.display().to_string() }, created)
@@ -985,5 +993,33 @@ mod tests {
         let other = if drive.eq_ignore_ascii_case(&b'Q') { 'R' } else { 'Q' };
         assert!(!known_gone(&shortcut(&format!(r"{other}:\nothing-here.txt"), "", None, false), drive));
         assert!(!known_gone(&shortcut(r"\\server\share\notes.txt", "", None, false), drive));
+    }
+
+    #[test]
+    fn removing_from_a_full_recent_documents_list_leaves_one_less_row() {
+        use crate::recent_documents_history::History;
+        use std::time::UNIX_EPOCH;
+
+        let dir = std::env::temp_dir().join(format!("bevel95-recent-limit-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let paths: Vec<_> = (0..=RECENT_COUNT).map(|i| dir.join(format!("Card {i}.txt.lnk"))).collect();
+        let drive = if windows_drive().eq_ignore_ascii_case(&b'Q') { 'R' } else { 'Q' };
+        for (i, path) in paths.iter().enumerate() {
+            let target = format!(r"{drive}:\Card {i}.txt");
+            fs::write(path, shortcut(&target, "", None, false)).unwrap();
+            fs::File::options().write(true).open(path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1600000000 + i as u64)).unwrap();
+        }
+        let selected = paths.last().unwrap();
+        let stamp = fs::metadata(selected).unwrap().last_write_time();
+        let history = History::parse(&format!("{stamp}\t{}\n", selected.display()));
+
+        let before = recent_documents_in(&dir, Era::Win98, &History::default());
+        let after = recent_documents_in(&dir, Era::Win98, &history);
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(before.len(), RECENT_COUNT);
+        assert!(before.iter().any(|item| Path::new(&item.target) == selected));
+        assert_eq!(after.len(), RECENT_COUNT - 1);
+        assert!(after.iter().all(|item| Path::new(&item.target) != selected && Path::new(&item.target) != paths[0]));
     }
 }

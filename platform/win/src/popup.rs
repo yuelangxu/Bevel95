@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IsWindow, KillTimer, MA_NOACTIVATE,
     PostMessageW, SW_SHOW, SW_SHOWNA, SetTimer, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CHAR,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_TIMER, WS_EX_NOACTIVATE,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WS_EX_NOACTIVATE,
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -95,6 +95,8 @@ pub enum Kind {
     Folder(Tree, Vec<usize>),
     /// Your recently opened documents.
     Documents(Vec<Item>),
+    /// The history context menu and the target of the row it was opened on, if any.
+    Recent(RecentList, Option<String>),
     /// Settings, or Find (Search): entry i opens `start::fixed_target(entry, era, i)`.
     Fixed(StartEntry),
     /// The speaker's right-click menu: Open Volume Controls, Adjust Audio Properties.
@@ -129,6 +131,12 @@ pub enum Kind {
     /// A live test's long menu (`open_test_long_menu`), by its folders' indices from the top: its
     /// entries start nothing.
     Test(Vec<usize>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecentList {
+    Programs,
+    Documents,
 }
 
 /// The folder trees that cascade from the Start menu (`App::start_tree`).
@@ -1134,11 +1142,15 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
     if layout.scroll.is_some() && !matches!(long, Long::Scroll { .. }) {
         log(&format!("a menu of {} entries did not fit the screen in columns: it scrolls", menu.entries.len()));
     }
-    let (w, h) = (scale.len(layout.width), scale.len(layout.height));
-    let rect = Rect::new(left, top, w, h);
+    let rect = Rect::new(left, top, scale.len(layout.width), scale.len(layout.height));
+    show_child(bar, kind, menu, style, layout, rect, Some(index));
+}
+
+fn show_child(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, layout: MenuLayout, rect: Rect, parent_entry: Option<usize>) {
     let Some(hwnd) = create(bar, rect, true, false) else {
         return;
     };
+    let reveal = menu.hover.is_some();
     let popup = Popup {
         hwnd,
         kind,
@@ -1146,7 +1158,7 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
         style,
         layout,
         rect,
-        parent_entry: Some(index),
+        parent_entry,
         previous: null_mut(),
         tracking: false,
         finals: Vec::new(),
@@ -1156,13 +1168,160 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
     };
     with_app(|app| app.menus.push(popup));
     // Opened by a key on its first entry: a scrolling menu shows it.
-    if highlight_first {
-        reveal_hover(level + 1);
+    if reveal && let Some(level) = level_of(hwnd) {
+        reveal_hover(level);
     }
     // SAFETY: our own window, shown without taking the focus from the root menu.
     unsafe { ShowWindow(hwnd, SW_SHOWNA) };
     // Under the Monitor Lines at once (brief 102).
     crate::monitor_lines::raise();
+}
+
+/// Resolve a hit in a history pane. Other Start menu entries keep their existing behavior.
+fn recent_context(popup: &Popup, era: Era, index: Option<usize>, x: i32, y: i32) -> Option<(RecentList, Option<String>, bool)> {
+    use bevel_core::{seven_start, xp_start};
+    let menu = &popup.menu;
+    let layout = &popup.layout;
+    match &popup.kind {
+        Kind::XpStart(_, often) if xp_start::recent_region(menu, layout).contains(x, y) => {
+            match index.and_then(|i| xp_start::item_at(menu, i)) {
+                Some(xp_start::Item::Often(i)) => Some((RecentList::Programs, Some(often.get(i)?.clone()), true)),
+                None => Some((RecentList::Programs, None, !often.is_empty())),
+                _ => None,
+            }
+        }
+        Kind::SevenStart(often) if seven_start::recent_region(menu, layout).is_some_and(|r| r.contains(x, y)) => {
+            match index.and_then(|i| seven_start::item_at(menu, i)) {
+                Some(seven_start::Item::Program(i)) => Some((RecentList::Programs, Some(often.get(i)?.clone()), true)),
+                None => Some((RecentList::Programs, None, !often.is_empty())),
+                _ => None,
+            }
+        }
+        Kind::Documents(docs) if Rect::new(0, 0, layout.width, layout.height).contains(x, y) && layout.strip_at(x, y).is_none() => {
+            match index.and_then(|i| start::documents_entry(era, docs.len(), i)) {
+                Some(DocumentsEntry::Document(i)) => Some((RecentList::Documents, Some(docs.get(i)?.target.clone()), true)),
+                None => Some((RecentList::Documents, None, !docs.is_empty())),
+                Some(DocumentsEntry::MyDocuments) => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn open_recent_menu(hwnd: HWND, x: i32, y: i32) {
+    let Some(level) = level_of(hwnd) else {
+        return;
+    };
+    let index = entry_at(hwnd, x, y);
+    let at = with_app(|app| {
+        let popup = app.menus.get(level)?;
+        let scale = popup_scale(app, popup.style);
+        let (lx, ly) = (scale.old_in(x, popup.layout.width), scale.old_in(y, popup.layout.height));
+        let (list, target, has_items) = recent_context(popup, app.era, index, lx, ly)?;
+        Some((list, target, has_items, popup.rect.x + x, popup.rect.y + y))
+    })
+    .flatten();
+    let Some((list, target, has_items, x, y)) = at else {
+        if let Some(context) = recent_menu_level() {
+            close_from(context);
+        }
+        return;
+    };
+    close_from(level + 1);
+    set_hover(level, index);
+    let mut entries = Vec::new();
+    if target.is_some() {
+        entries.push(MenuEntry::item("&Remove from This List", None));
+    }
+    let mut clear = MenuEntry::item("Remove &Everything in This List", None);
+    clear.disabled = !has_items;
+    entries.push(clear);
+    let mut menu = Menu::new(entries);
+    let kind = Kind::Recent(list, target);
+    let style = seven_look(&kind, MenuStyle::Popup, &mut menu);
+    let (long, offset) = long_of(&kind);
+    let Some((layout, rect)) = with_app(|app| {
+        menu.show_keys = app.era.always_shows_keys();
+        let scale = popup_scale(app, style);
+        let m = app.monitor;
+        let screen = Rect::new(m.left, m.top, rect_w(&m), rect_h(&m));
+        let layout = start::layout_root(app.theme, &app.fonts(), app.era, &menu, style, long, offset, scale, screen);
+        let (w, h) = (scale.len(layout.width), scale.len(layout.height));
+        let (left, top) = place_popup(x, y, w, h, screen);
+        (layout, Rect::new(left, top, w, h))
+    }) else {
+        return;
+    };
+    let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
+    show_child(bar, kind, menu, style, layout, rect, index);
+}
+
+fn recent_menu_level() -> Option<usize> {
+    with_app(|app| {
+        let level = app.menus.len().checked_sub(1)?;
+        matches!(app.menus[level].kind, Kind::Recent(..)).then_some(level)
+    })
+    .flatten()
+}
+
+/// Rebuild the recent programs inside the existing Start window, using its current height and DPI.
+fn refresh_recent_programs() {
+    let Some((hwnd, style, height, dpi, show_keys)) = with_app(|app| {
+        let popup = app.menus.first()?;
+        Some((popup.hwnd, popup.style, popup.layout.height, app.seven_menu_dpi(), popup.menu.show_keys))
+    })
+    .flatten() else {
+        return;
+    };
+    let (kind, mut menu, layout) = match style {
+        MenuStyle::XpStart => {
+            let (kind, menu) = xp_start_menu(height);
+            let layout = bevel_core::xp_start::layout(&menu);
+            (kind, menu, layout)
+        }
+        MenuStyle::SevenStart if let Some(dpi) = dpi => {
+            let (kind, menu) = seven_start_menu(height, dpi);
+            let layout = bevel_core::seven_start::layout(&menu);
+            (kind, menu, layout)
+        }
+        _ => return,
+    };
+    menu.show_keys = show_keys;
+    with_app(|app| {
+        let scale = finals_scale(app, style);
+        let Some(popup) = app.menus.first_mut().filter(|p| p.hwnd == hwnd) else { return };
+        popup.finals = start_finals(&kind, &mut menu, &layout, scale);
+        popup.kind = kind;
+        popup.menu = menu;
+        popup.layout = layout;
+    });
+    repaint(hwnd);
+}
+
+fn run_recent_action(level: usize, list: RecentList, target: Option<&str>) {
+    let changed = match (list, target) {
+        (RecentList::Programs, Some(target)) => crate::often::remove(target),
+        (RecentList::Programs, None) => crate::often::clear(),
+        (RecentList::Documents, Some(target)) => crate::recent_documents_history::dismiss(target).map_or_else(document_history_error, |()| true),
+        (RecentList::Documents, None) => crate::recent_documents_history::clear().map_or_else(document_history_error, |()| true),
+    };
+    if !changed {
+        return;
+    }
+    close_from(level);
+    if list == RecentList::Documents && let Some(grandparent) = level.checked_sub(2) {
+        let parent = with_app(|app| app.menus.get(level - 1).and_then(|popup| popup.parent_entry)).flatten();
+        if let Some(index) = parent {
+            open_child(grandparent, index, false);
+        }
+    } else if list == RecentList::Programs {
+        refresh_recent_programs();
+    }
+}
+
+fn document_history_error(error: std::io::Error) -> bool {
+    log(&format!("could not update recent documents: {error}"));
+    false
 }
 
 /// Which of the Start menu's long menus `kind` is (`start::long_rule`).
@@ -1613,6 +1772,11 @@ fn choose(level: usize, index: usize) {
             None => return,
         },
         // Handled above (it starts nothing).
+        Kind::Recent(list, target) => {
+            let single = target.as_deref().filter(|_| index == 0);
+            run_recent_action(level, list, single);
+            return;
+        }
         Kind::Test(_) => return,
     };
     let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
@@ -1753,6 +1917,9 @@ fn mouse_move(hwnd: HWND, x: i32, y: i32) {
     let Some(level) = level_of(hwnd) else {
         return;
     };
+    if recent_menu_level().is_some_and(|context| context > level) {
+        return;
+    }
     let arm = with_app(|app| match app.menus.get_mut(level) {
         Some(popup) if !popup.tracking => {
             popup.tracking = true;
@@ -1832,6 +1999,12 @@ fn scroll_step(hwnd: HWND) {
         unsafe { KillTimer(hwnd, SCROLL_TIMER) };
         return;
     };
+    if recent_menu_level().is_some_and(|context| context > level) {
+        // SAFETY: our own window's timer.
+        unsafe { KillTimer(hwnd, SCROLL_TIMER) };
+        set_strip(level, None);
+        return;
+    }
     let stepped = with_app(|app| {
         let popup = app.menus.get_mut(level)?;
         let scroll = popup.layout.scroll.as_mut()?;
@@ -1892,6 +2065,9 @@ fn hover_settled(hwnd: HWND) {
     let Some(level) = level_of(hwnd) else {
         return;
     };
+    if recent_menu_level().is_some_and(|context| context > level) {
+        return;
+    }
     let Some((hover, is_submenu, open_for)) = with_app(|app| {
         let popup = app.menus.get(level)?;
         let hover = popup.menu.hover;
@@ -2272,7 +2448,9 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         // Windows 7's All Programs (brief 120): its scroll bar and the wheel.
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
-            seven_scroll_press(hwnd, x, y);
+            if recent_menu_level().is_none() {
+                seven_scroll_press(hwnd, x, y);
+            }
             return 0;
         }
         WM_MOUSEWHEEL => {
@@ -2306,6 +2484,12 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             return 0;
         }
         WM_LBUTTONUP => {
+            if let Some(context) = recent_menu_level()
+                && level_of(hwnd).is_some_and(|level| level < context)
+            {
+                close_from(context);
+                return 0;
+            }
             let (x, y) = point(lparam);
             if seven_release(hwnd) || seven_scroll_bar(hwnd).is_some_and(|(_, s)| s.bar.contains(x, y)) {
                 return 0;
@@ -2313,6 +2497,11 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             if let (Some(level), Some(index)) = (level_of(hwnd), entry_at(hwnd, x, y)) {
                 choose(level, index);
             }
+            return 0;
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = point(lparam);
+            open_recent_menu(hwnd, x, y);
             return 0;
         }
         WM_KEYDOWN => {

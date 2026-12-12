@@ -80,6 +80,8 @@ it says so and opens the folder for you to delete it.
   width of Quick Search's Name column.
 - `often.txt`: the programs you start most often, for the Start menu of the Windows XP and
   Windows 7 styles (names and shortcuts only; counted only while one of those styles is in use).
+- `recent-documents.txt`: the Documents list removals in Bevel95's Start menu. It records a
+  cutoff when the list is cleared and remembers individually dismissed shortcuts until reopened.
 - `notification-icons.txt`: which other programs' notification icons you chose to show or hide
   (each icon by its program's file and the icon's own number or GUID, with the program's name);
   an icon left to the look's own rule has no line. Never written to the log.

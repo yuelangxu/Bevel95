@@ -5565,6 +5565,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 hide_windows_taskbar();
                 appbar::register(bar, WM_APPBAR.id());
                 reposition_anew(bar);
+                tray::refresh_taskband();
                 tray::keep_first();
                 tray::broadcast_taskbar_created();
                 tray::ask_again_soon();

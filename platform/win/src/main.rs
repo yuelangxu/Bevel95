@@ -58,6 +58,7 @@ mod popup;
 mod portable_links;
 mod properties_window;
 mod quick_launch;
+mod recent_documents_history;
 mod remove_window;
 mod setup_close;
 mod seven_store;

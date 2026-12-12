@@ -3,7 +3,7 @@
 //! `state_file` (never replaced unread). It keeps only programs' names and their shortcuts; nothing
 //! of it is ever logged. It starts empty.
 
-use bevel_core::xp_start::{often_counted, often_top};
+use bevel_core::xp_start::{often_counted, often_removed, often_top};
 
 use crate::log::data_dir;
 
@@ -18,13 +18,34 @@ pub fn count(name: &str, target: &str) {
     if name.is_empty() || !bevel_core::xp_start::often_counts(target) || !crate::bar::with_app(|app| app.xp()).unwrap_or(false) {
         return;
     }
-    match bevel_winkit::state_file::change(&path(), "", |text| often_counted(text, name, target)) {
+    change(|text| often_counted(text, name, target));
+}
+
+fn change(update: impl FnOnce(&str) -> String) -> bool {
+    match bevel_winkit::state_file::change(&path(), "", update) {
         // The rows of the next Start menu may have changed: their large pictures are asked for
         // now, in the background (brief 125).
-        Ok(()) => crate::bar::ask_start_pictures_now(),
-        Err(e) if !bevel_winkit::state_file::already_logged(&e) => crate::log::log("often.txt could not be saved"),
-        Err(_) => {}
+        Ok(()) => {
+            crate::bar::ask_start_pictures_now();
+            true
+        }
+        Err(e) => {
+            if !bevel_winkit::state_file::already_logged(&e) {
+                crate::log::log("often.txt could not be saved");
+            }
+            false
+        }
     }
+}
+
+/// Forgets this program from the Start menu's own usage history.
+pub fn remove(target: &str) -> bool {
+    change(|text| often_removed(text, target))
+}
+
+/// Forgets all programs in the Start menu's own usage history.
+pub fn clear() -> bool {
+    change(|_| String::new())
 }
 
 /// The `n` programs started most often (name, target).

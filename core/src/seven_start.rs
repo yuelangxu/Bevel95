@@ -299,6 +299,13 @@ pub fn layout(menu: &Menu) -> MenuLayout {
     MenuLayout { width: w, height: seven.height, rects, shortcut_x: 0, frame: 0, columns: vec![(0, w)], lines: Vec::new(), scroll: None }
 }
 
+/// The program pane above All Programs, available only while displaying recent programs.
+pub fn recent_region(menu: &Menu, layout: &MenuLayout) -> Option<Rect> {
+    let all = layout.rects.get(programs_of(menu) + 1)?;
+    // The All Programs row is inset two pixels from the pane and four below its divider.
+    menu.seven_list.is_none().then(|| Rect::new(sm::PANE_X, sm::FIRST_ROW, all.w + 4, all.y - 4 - sm::FIRST_ROW))
+}
+
 /// The boxes of the program rows' pictures (the scale's icon size), by entry index: the caller
 /// draws a true picture of that size there (the owner, 2026-11-25).
 pub fn live_icon_boxes(menu: &Menu) -> Vec<(usize, Rect)> {

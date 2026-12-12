@@ -36,8 +36,8 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, GWL_STYLE,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_BROADCAST, HWND_TOPMOST,
-    IsWindow, PostMessageW, RegisterWindowMessageW, SM_CXDOUBLECLK, SM_CYDOUBLECLK, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
+    GetPropW, GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_BROADCAST, HWND_TOPMOST,
+    IsWindow, PostMessageW, RegisterWindowMessageW, RemovePropW, SM_CXDOUBLECLK, SM_CYDOUBLECLK, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SendNotifyMessageW, SetPropW,
     SetWindowLongPtrW, SetWindowPos, WINDOWPOS, WM_ACTIVATEAPP, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
@@ -52,6 +52,7 @@ use crate::window_list;
 
 pub const TRAY_CLASS: &str = "Shell_TrayWnd";
 pub const NOTIFY_CLASS: &str = "TrayNotifyWnd";
+const TASKBAND_PROP: &str = "TaskbandHWND";
 
 /// Our stand-in "Shell_TrayWnd" and its "TrayNotifyWnd" child (0 while there is none).
 static TRAY: AtomicUsize = AtomicUsize::new(0);
@@ -414,10 +415,37 @@ pub fn start(bar: HWND, bar_rect: RECT) {
         }
         NOTIFY.store(notify as usize, Ordering::SeqCst);
     }
+    refresh_taskband();
     keep_first();
     log("notification area: our window is up; asking programs for their icons");
     broadcast_taskbar_created();
     ASK_AGAIN.with(|a| a.set(Some(Instant::now())));
+}
+
+/// ITaskbarList clients (including WPF apps) find Explorer's task buttons through this
+/// property on the first Shell_TrayWnd. Keep those requests going to the real taskband.
+pub fn refresh_taskband() {
+    let tray = TRAY.load(Ordering::SeqCst) as HWND;
+    if !tray.is_null() {
+        sync_taskband(tray, explorer::explorer_tray());
+    }
+}
+
+fn sync_taskband(tray: HWND, native_tray: HWND) {
+    let key = wide(TASKBAND_PROP);
+    // SAFETY: the property holds a window handle. Only our own tray's property is modified.
+    unsafe {
+        let native = if native_tray.is_null() { null_mut() } else { GetPropW(native_tray, key.as_ptr()) };
+        let band = if IsWindow(native as HWND) != 0 { native } else { null_mut() };
+        if GetPropW(tray, key.as_ptr()) == band {
+            return;
+        }
+        if band.is_null() {
+            RemovePropW(tray, key.as_ptr());
+        } else if SetPropW(tray, key.as_ptr(), band) == 0 {
+            log_win32("SetPropW(TaskbandHWND stand-in)");
+        }
+    }
 }
 
 /// Asks programs for their icons again, a few seconds from now (after Explorer restarted).
@@ -432,7 +460,10 @@ pub fn stop() {
     NOTIFY.store(0, Ordering::SeqCst);
     if tray != 0 {
         // SAFETY: our own window (its child goes with it).
-        unsafe { DestroyWindow(tray as HWND) };
+        unsafe {
+            RemovePropW(tray as HWND, wide(TASKBAND_PROP).as_ptr());
+            DestroyWindow(tray as HWND);
+        }
     }
     ICONS.with(|icons| icons.borrow_mut().clear());
 }
@@ -468,6 +499,8 @@ pub fn keep_first() {
     let due = ASK_AGAIN.with(|a| a.get().is_some_and(|t| t.elapsed() >= ASK_AGAIN_AFTER));
     if due {
         ASK_AGAIN.with(|a| a.set(None));
+        // Explorer may have created its taskband after the first notification.
+        refresh_taskband();
         broadcast_taskbar_created();
         let n = ICONS.with(|icons| icons.borrow().len());
         log(&format!("notification area: asked programs for their icons once more ({n} icons so far)"));
@@ -890,6 +923,34 @@ pub unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taskband_property_follows_explorer_and_clears_when_missing() {
+        let class = wide("STATIC");
+        let property = wide(TASKBAND_PROP);
+        // SAFETY: ordinary hidden windows owned by this test. None use the taskbar class.
+        unsafe {
+            let [stand_in, native_tray, first_band, second_band] = [(); 4].map(|()| {
+                CreateWindowExW(0, class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), null_mut(), null())
+            });
+            assert!([stand_in, native_tray, first_band, second_band].iter().all(|&hwnd| !hwnd.is_null()));
+            assert_ne!(SetPropW(native_tray, property.as_ptr(), first_band as HANDLE), 0);
+            sync_taskband(stand_in, native_tray);
+            let initial = GetPropW(stand_in, property.as_ptr());
+            assert_ne!(SetPropW(native_tray, property.as_ptr(), second_band as HANDLE), 0);
+            sync_taskband(stand_in, native_tray);
+            let updated = GetPropW(stand_in, property.as_ptr());
+            RemovePropW(native_tray, property.as_ptr());
+            sync_taskband(stand_in, native_tray);
+            let cleared = GetPropW(stand_in, property.as_ptr());
+            for hwnd in [stand_in, native_tray, first_band, second_band] {
+                DestroyWindow(hwnd);
+            }
+            assert_eq!(initial, first_band as HANDLE);
+            assert_eq!(updated, second_band as HANDLE);
+            assert!(cleared.is_null());
+        }
+    }
 
     /// A SHELLTRAYDATA buffer as Shell_NotifyIcon builds it.
     fn message(nim: u32, hwnd: u32, uid: u32, flags: u32, tip: &str) -> Vec<u8> {

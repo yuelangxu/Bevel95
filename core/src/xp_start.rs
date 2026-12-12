@@ -323,6 +323,14 @@ pub fn layout(menu: &Menu) -> MenuLayout {
     MenuLayout { width: WIDTH, height: HEIGHT + shift, rects, shortcut_x: 0, frame: 0, columns: vec![(0, WIDTH)], lines: Vec::new(), scroll: None }
 }
 
+/// The left column below the pinned programs and above the All Programs divider.
+pub fn recent_region(menu: &Menu, layout: &MenuLayout) -> Rect {
+    let (pinned, often) = counts(menu);
+    let top = layout.rects[pinned].bottom();
+    let bottom = layout.rects[pinned + often + 1].y;
+    Rect::new(LEFT.0, top, LEFT.1, bottom - top)
+}
+
 /// All Programs' row in a body `body` high (335 in the screenshots' 370).
 fn all_programs_y(body: i32) -> i32 {
     body - ALL_PROGRAMS_H
@@ -468,13 +476,23 @@ pub fn live_icon_boxes(menu: &Menu, layout: &MenuLayout) -> Vec<(usize, Rect)> {
 /// Lines that do not read are left out.
 fn often_lines(text: &str) -> Vec<(u32, String, String)> {
     text.lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(3, '\t');
-            let n = parts.next()?.trim().parse().ok()?;
-            let name = parts.next()?.to_string();
-            let target = parts.next()?.to_string();
-            (!name.is_empty() && !target.is_empty()).then_some((n, name, target))
-        })
+        .filter_map(often_line)
+        .map(|(count, name, target)| (count, name.to_owned(), target.to_owned()))
+        .collect()
+}
+
+fn often_line(line: &str) -> Option<(u32, &str, &str)> {
+    let mut parts = line.splitn(3, '\t');
+    let count = parts.next()?.trim().parse().ok()?;
+    let name = parts.next()?;
+    let target = parts.next()?;
+    (!name.is_empty() && !target.is_empty()).then_some((count, name, target))
+}
+
+/// Removes history for one shortcut or application, leaving the other lines as stored.
+pub fn often_removed(text: &str, target: &str) -> String {
+    text.split_inclusive('\n')
+        .filter(|line| !line.lines().next().and_then(often_line).is_some_and(|(_, _, path)| path.eq_ignore_ascii_case(target)))
         .collect()
 }
 
@@ -535,6 +553,16 @@ pub fn often_top(text: &str, n: usize) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_a_program_keeps_other_history_rows() {
+        let text = "4\tNotes\tC:\\n.lnk\r\n3\tPlayer\tC:\\p.lnk\r\nunrecognized row\n1\tNotes again\tc:\\N.LNK";
+        let after = often_removed(text, "C:\\N.lnk");
+        assert_eq!(after, "3\tPlayer\tC:\\p.lnk\r\nunrecognized row\n");
+        assert_eq!(often_removed(&after, "C:\\absent.exe"), after);
+        assert_eq!(often_top(&often_counted(&after, "Notes", "C:\\n.lnk"), 1)[0].0, "Player");
+        assert_eq!(often_top(&often_counted("", "Notes", "C:\\n.lnk"), 1)[0].0, "Notes");
+    }
 
     /// The often-used list: counted, the most first, at most the six asked for; a broken line is
     /// left out; a program counted again keeps one line.

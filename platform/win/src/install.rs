@@ -291,7 +291,7 @@ const LEGACY_FILES: &str = include_str!("../../../tools/legacy-files.txt");
 /// The files Bevel95 and its programs write into the data folder, which Remove deletes (and
 /// with them gone, the folder itself goes; files the owner put there stay, and so does it).
 /// docs/files.md lists the same.
-const DATA_FILES: [&str; 29] = [
+const DATA_FILES: [&str; 30] = [
     "settings.txt",
     // Which notification icons show (GitHub issue 13, `bevel_core::tray_choice::FILE`).
     "notification-icons.txt",
@@ -301,6 +301,7 @@ const DATA_FILES: [&str; 29] = [
     "undo.txt",
     "task-order.txt",
     "often.txt",
+    crate::recent_documents_history::FILE,
     "style-failed.txt",
     "quick-launch.txt",
     "quick-search.txt",
